@@ -23,8 +23,9 @@ const props = defineProps<{
   height: number
   /** Short cards (docked): date and title only. */
   short?: boolean
+  syncBrowse?: boolean
 }>()
-const emit = defineEmits<{ pick: [id: string] }>()
+const emit = defineEmits<{ pick: [id: string]; browse: [id: string] }>()
 
 const { browsing, onTouchStart, onTouchMove, onTouchEnd, onWheel, onPointerDown } = useHorizontalBrowse()
 const scroller = ref<HTMLElement | null>(null)
@@ -41,12 +42,33 @@ function bigger(src: string): string {
   return src.replace(/\/(\d+)px-([^/]+)$/, (m, w, name) => (Number(w) < want ? `/${want}px-${name}` : m))
 }
 
+// Only reader-driven movement should feed back into a linked year strip.
+let manual = false
+function trackInput(event: TouchEvent | WheelEvent) {
+  if ('deltaX' in event) onWheel(event)
+  else onTouchMove(event)
+  if (props.syncBrowse && browsing()) manual = true
+}
+function trackCard() {
+  const el = scroller.value
+  if (!manual || !el) return
+  const cards = el.querySelectorAll<HTMLElement>('[data-slot-of]')
+  if (cards.length < 2) return
+  const first = cards[0].getBoundingClientRect()
+  const step = cards[1].getBoundingClientRect().left - first.left
+  const midpoint = el.getBoundingClientRect().left + el.clientWidth / 2
+  const index = Math.round((midpoint - first.left - first.width / 2) / step)
+  const slot = slots.value[index]
+  if (slot && !has(slot.events, props.readingId)) emit('browse', slot.events[0].id)
+}
+
 /** Bring the card of the date being read to the middle (the strip's own scroll only). */
 function reveal(id: string, smooth = true, follow = false) {
   if (follow && browsing()) return
   const el = scroller.value
   const card = el?.querySelector<HTMLElement>(`[data-slot-of~="${CSS.escape(id)}"]`)
   if (!el || !card) return
+  manual = false
   const left = el.scrollLeft + card.getBoundingClientRect().left - el.getBoundingClientRect().left - (el.clientWidth - card.offsetWidth) / 2
   el.scrollTo({ left: Math.max(0, left), behavior: smooth ? 'smooth' : 'auto' })
 }
@@ -59,10 +81,11 @@ defineExpose({ reveal })
     class="pt"
     :class="{ 'pt--short': short }"
     :style="{ height: `${height}px`, '--pt-card-w': `${cardW}px` }"
-    @wheel.passive="onWheel"
+    @wheel.passive="trackInput"
+    @scroll.passive="trackCard"
     @pointerdown="onPointerDown"
     @touchstart.passive="onTouchStart"
-    @touchmove.passive="onTouchMove"
+    @touchmove.passive="trackInput"
     @touchend.passive="onTouchEnd"
     @touchcancel.passive="onTouchEnd"
   >

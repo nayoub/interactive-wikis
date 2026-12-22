@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { CdxButton, CdxIcon, CdxToggleButton } from '@wikimedia/codex'
-import { cdxIconClose, cdxIconImageGallery } from '@wikimedia/codex-icons'
+import { cdxIconClose, cdxIconEdit, cdxIconImageGallery } from '@wikimedia/codex-icons'
 import { NAV, type NavContext } from '@/components/viz/navigate/context'
 import type { NavEvent } from '@/components/viz/navigate/events'
 import { msg } from '@/components/viz/navigate/messages'
@@ -46,8 +46,9 @@ const instant = () =>
   document.documentElement.dataset.tnMotion === 'reduce'
 
 // The year row never moves or resizes during a pull. Only the space below it changes.
-const closedHeight = 76
-const extent = computed(() => Math.max(168, Math.min(196, Math.round(dock.viewH.value * 0.24))))
+const closedHeight = 64
+const releaseMs = ref<number>()
+const extent = computed(() => Math.max(168, Math.min(180, Math.round(dock.viewH.value * 0.22))))
 const pull = ref<number>()
 const height = computed(() =>
   hidden.value ? 44 : closedHeight + (pull.value ?? (open.value ? extent.value : 0)),
@@ -61,6 +62,7 @@ let drag:
 let suppressClick = false
 function begin(e: PointerEvent) {
   if (drag || !e.isPrimary || e.button !== 0) return
+  syncYear()
   const base = (panel.value?.getBoundingClientRect().height ?? height.value) - closedHeight
   drag = { id: e.pointerId, start: e.clientY, base, last: e.clientY, time: e.timeStamp, speed: 0 }
   suppressClick = false
@@ -77,7 +79,9 @@ function move(e: PointerEvent) {
   drag.speed = (e.clientY - drag.last) / Math.max(1, e.timeStamp - drag.time)
   drag.time = e.timeStamp
   drag.last = e.clientY
-  pull.value = Math.max(0, Math.min(extent.value, drag.base + delta))
+  const raw = drag.base + delta
+  const bounded = Math.max(0, Math.min(extent.value, raw))
+  pull.value = bounded + Math.max(-6, Math.min(12, (raw - bounded) * 0.15))
 }
 function finish(e: PointerEvent) {
   if (!drag || e.pointerId !== drag.id) return
@@ -85,14 +89,23 @@ function finish(e: PointerEvent) {
     const flick = e.timeStamp - drag.time < 90 && Math.abs(drag.speed) > 0.35
     open.value = flick ? drag.speed > 0 : pull.value >= extent.value / 2
   }
+  if (pull.value !== undefined) {
+    const remaining = Math.abs((open.value ? extent.value : 0) - pull.value)
+    const velocity = e.timeStamp - drag.time < 90 ? Math.abs(drag.speed) : 0
+    releaseMs.value = Math.round(Math.min(220, 95 + remaining / (1.25 + velocity)))
+  }
   drag = undefined
   pull.value = undefined
 }
 function toggle(e: MouseEvent) {
-  if (!e.detail || !suppressClick) open.value = !open.value
+  if (!e.detail || !suppressClick) {
+    releaseMs.value = undefined
+    open.value = !open.value
+  }
   suppressClick = false
 }
 function togglePhotos() {
+  syncYear()
   photos.value = !(open.value && photos.value)
   open.value = true
 }
@@ -117,6 +130,7 @@ function center(group: Year, smooth: boolean) {
   const el = strip.value
   const button = el?.querySelectorAll('button')[years.value.indexOf(group)]
   if (!el || !button) return
+  manualStrip = false
   const rect = button.getBoundingClientRect()
   el.scrollBy({
     left: rect.left + rect.width / 2 - el.getBoundingClientRect().left - el.clientWidth / 2,
@@ -135,33 +149,68 @@ watch(
     nextTick(() => follow())
   },
 )
-// A reader may swipe several screens away before pulling the handle.
-// Keep a visible selection, otherwise preview the year nearest the midpoint.
-function previewVisibleYear() {
-  const el = strip.value
-  if (!el || !open.value) return
-  const { left, right } = el.getBoundingClientRect()
-  const positions = Array.from(el.querySelectorAll('button'), (button) => {
-    const rect = button.getBoundingClientRect()
-    return rect.left + rect.width / 2
-  })
-  const x = positions[years.value.indexOf(selected.value)]
-  if (x >= left && x <= right) return
-  const distance = (n: number) => Math.abs(n - (left + right) / 2)
-  const nearest = positions.reduce((a, b) => (distance(a) < distance(b) ? a : b))
-  choose(years.value[positions.indexOf(nearest)])
+// A swipe previews a date without moving the article. Programmatic centering
+// never feeds back into the other strip.
+let manualStrip = false
+function stripInput(e: TouchEvent | WheelEvent) {
+  if ('deltaX' in e) browse.onWheel(e)
+  else browse.onTouchMove(e)
+  if (browse.browsing()) manualStrip = true
 }
-watch([open, photos, hidden], () => {
-  if (open.value) previewVisibleYear()
-  if (!open.value) {
-    preview.value = undefined
-    photos.value = false
-  }
-  nextTick(() => {
-    if (open.value && photos.value && active.value) gallery.value?.reveal(active.value, false)
-  })
+function syncYear() {
+  const el = strip.value
+  if (!el || !manualStrip || pull.value !== undefined) return
+  const rect = el.getBoundingClientRect()
+  const first = el.firstElementChild?.getBoundingClientRect()
+  if (!first?.width) return
+  const mid = rect.left + rect.width / 2
+  const index = Math.floor(Math.abs(mid - first.left - first.width / 2) / first.width + 0.5)
+  const group = years.value[index]
+  if (!group || group === selected.value) return
+  preview.value = group.events[0].id
+  gallery.value?.reveal(preview.value, false)
+}
+function previewPhoto(id: string) {
+  preview.value = id
+  center(selected.value, !instant())
+}
+watch(open, (expanded) => {
+  if (expanded) syncYear()
+  else nextTick(resetGalleryAfterClose)
 })
+async function resetGalleryAfterClose() {
+  const panelEl = panel.value
+  if (!panelEl) return
+  await Promise.allSettled(panelEl.getAnimations().map((a) => a.finished))
+  if (!open.value && pull.value === undefined) photos.value = false
+}
+watch(photos, (enabled) => {
+  if (enabled) nextTick(() => gallery.value?.reveal(active.value, false))
+})
+const extraDate = computed(() =>
+  selected.value?.events
+    .map((e) => formatWhen(e.date, ctx.era))
+    .filter((v, i, all) => v !== selected.value.label && all.indexOf(v) === i)
+    .join(' · '),
+)
+const passages = ref<HTMLElement>()
+watch(
+  selected,
+  (to, from) => {
+    if (!open.value || !from || !to || instant() || pull.value !== undefined) return
+    const dx = years.value.indexOf(to) > years.value.indexOf(from) ? 8 : -8
+    passages.value?.animate(
+      [
+        { opacity: 0.45, transform: `translateX(${dx}px)` },
+        { opacity: 1, transform: 'none' },
+      ],
+      { duration: 160, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+    )
+  },
+  { flush: 'post' },
+)
 function choose(group: Year) {
+  manualStrip = false
   if (!open.value && group.events.length === 1) return jump(group.events[0])
   if (group !== selected.value) preview.value = group.events[0].id
   open.value = true
@@ -190,6 +239,7 @@ async function jump(event: NavEvent) {
   if (!settled())
     await Promise.allSettled(panel.value?.getAnimations().map((a) => a.finished) ?? [])
   if (!panel.value?.isConnected) return
+  preview.value = undefined
   target = event.id
   await nav.jump(event, { travel: keyboard.value ? 'instant' : 'nearby' })
 }
@@ -243,8 +293,14 @@ onBeforeUnmount(() => {
     <section
       ref="panel"
       class="dates"
-      :class="{ pulling: pull !== undefined, instant: keyboard, expanded: open }"
-      :style="{ height: height + 'px', '--extent': extent + 'px' }"
+      :class="{ pulling: pull !== undefined, instant: instant(), expanded: open }"
+      :style="{
+        height: height + 'px',
+        '--extent': extent + 'px',
+        '--lift': Math.max(0, Math.min(1, (height - closedHeight) / extent)) * 10 + 'px',
+        transitionDuration:
+          releaseMs && pull === undefined && !instant() ? releaseMs + 'ms' : undefined,
+      }"
       aria-label="Timeline"
       @keydown.capture="keyboard = true"
       @pointerdown.capture="keyboard = false"
@@ -265,12 +321,12 @@ onBeforeUnmount(() => {
             ref="strip"
             class="date-strip"
             @touchstart.passive="browse.onTouchStart"
-            @touchmove.passive="browse.onTouchMove"
+            @touchmove.passive="stripInput"
             @touchend.passive="browse.onTouchEnd"
             @touchcancel.passive="browse.onTouchEnd"
             @pointerdown="browse.onPointerDown"
-            @wheel.passive="browse.onWheel"
-            @scrollend="browse.browsing() && previewVisibleYear()"
+            @wheel.passive="stripInput"
+            @scroll.passive="syncYear"
           >
             <button
               v-for="(year, i) in years"
@@ -300,9 +356,9 @@ onBeforeUnmount(() => {
                 <span
                   v-if="year.gap >= threshold"
                   class="gap"
-                >···</span>
+                />
               </span>
-              {{ year.label }}
+              <span class="year-label">{{ year.label }}</span>
             </button>
           </div>
           <CdxToggleButton
@@ -327,7 +383,10 @@ onBeforeUnmount(() => {
         <div
           class="details"
           :inert="!open"
-          :style="{ opacity: pull === undefined ? Number(open) : Math.min(1, pull / 100) }"
+          :style="{
+            opacity:
+              pull === undefined ? Number(open) : Math.max(0, Math.min(1, pull / (extent * 0.65))),
+          }"
         >
           <PhotoTimeline
             v-if="photos"
@@ -336,12 +395,16 @@ onBeforeUnmount(() => {
             :reading-id="active"
             :era="ctx.era"
             :birth-year="ctx.article.subject.birth?.y ?? null"
-            :height="extent - 40"
+            :height="extent - 28"
+            sync-browse
             short
+            @browse="previewPhoto"
             @pick="(id) => jump(events.find((e) => e.id === id)!)"
           />
           <div
             v-else
+            ref="passages"
+            :key="selected?.label"
             class="passages"
           >
             <button
@@ -365,19 +428,16 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="meta">
-            <span>{{
-              selected?.events
-                .map((e) => formatWhen(e.date, ctx.era))
-                .filter((v, i, all) => all.indexOf(v) === i)
-                .join(' · ')
-            }}</span>
-            <button
-              type="button"
+            <span>{{ photos ? '' : extraDate }}</span>
+            <CdxButton
+              weight="quiet"
+              :aria-label="msg.trEditTimeline"
+              :title="msg.trEditTimeline"
               class="edit"
               @click="authoring.startEdit()"
             >
-              {{ msg.trEditTimeline }}
-            </button>
+              <CdxIcon :icon="cdxIconEdit" />
+            </CdxButton>
           </div>
         </div>
 
@@ -421,6 +481,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   height: 44px;
+  gap: 2px;
+  color: var(--color-subtle);
 }
 .date-row :deep(.cdx-button),
 .restore {
@@ -443,8 +505,8 @@ onBeforeUnmount(() => {
   mask-image: linear-gradient(
     to right,
     transparent,
-    black 12px,
-    black calc(100% - 12px),
+    black 20px,
+    black calc(100% - 20px),
     transparent
   );
 }
@@ -453,7 +515,6 @@ onBeforeUnmount(() => {
 }
 .year,
 .passage,
-.edit,
 .handle {
   appearance: none;
   border: 0;
@@ -488,6 +549,17 @@ onBeforeUnmount(() => {
     flex-basis: calc(100% / 9);
   }
 }
+.date-row :deep(.cdx-button:not([aria-pressed='true']) .cdx-icon) {
+  color: var(--color-subtle);
+}
+.year-label {
+  display: inline-block;
+  transition: transform 110ms var(--tr-ease);
+}
+.year:active .year-label {
+  transform: scale(0.97);
+  color: var(--color-progressive);
+}
 .year.current {
   color: var(--color-progressive);
   font-weight: var(--font-weight-bold);
@@ -510,15 +582,27 @@ onBeforeUnmount(() => {
   border-block-start: var(--border-width-base) solid var(--border-color-base);
 }
 .gap {
-  font-size: 15px;
-  letter-spacing: 1px;
-  font-weight: var(--font-weight-bold);
-  padding-inline: 3px;
-  line-height: 1;
+  width: 3px;
+  height: 3px;
+  margin-inline: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow:
+    -5px 0 currentColor,
+    5px 0 currentColor;
+}
+.details :deep(.pt) {
+  flex: none;
+}
+.details :deep(.pt__card:first-child) {
+  margin-inline-start: max(0px, (100% - var(--pt-card-w)) / 2);
+}
+.details :deep(.pt__card:last-child) {
+  margin-inline-end: max(0px, (100% - var(--pt-card-w)) / 2);
 }
 .details {
   position: absolute;
-  inset: 44px 0 30px;
+  inset: 44px 0 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -528,10 +612,10 @@ onBeforeUnmount(() => {
   transition-duration: 150ms;
 }
 .passages {
-  min-height: calc(var(--extent) - 40px);
+  flex: none;
+  height: calc(var(--extent) - 28px);
   scrollbar-width: thin;
   overflow-y: auto;
-  flex: 1;
   display: flex;
   flex-direction: column;
 }
@@ -550,9 +634,9 @@ onBeforeUnmount(() => {
 }
 .passage img {
   flex: none;
-  width: 28%;
-  max-width: 192px;
-  height: 100%;
+  height: min(100%, 96px);
+  aspect-ratio: 1;
+  border-radius: var(--border-radius-base);
   object-fit: cover;
 }
 .copy {
@@ -581,7 +665,8 @@ onBeforeUnmount(() => {
   -webkit-line-clamp: 4;
 }
 .meta {
-  flex: 0 0 40px;
+  flex: 0 0 46px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -589,9 +674,14 @@ onBeforeUnmount(() => {
   font-size: var(--font-size-small);
   color: var(--color-subtle);
 }
-.edit {
-  color: var(--color-progressive);
-  min-height: 40px;
+.meta .edit {
+  min-width: 44px;
+  color: var(--color-subtle);
+  min-height: 44px;
+}
+.meta span {
+  max-width: calc(50% - 45px);
+  line-height: 16px;
 }
 .handle {
   position: absolute;
@@ -599,20 +689,29 @@ onBeforeUnmount(() => {
   inset-inline-start: calc(50% - 60px);
   width: 120px;
   height: 30px;
+  display: grid;
+  place-items: center;
   cursor: grab;
   touch-action: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  background: var(--background-color-base);
+}
+.expanded .handle {
+  height: 44px;
 }
 .handle::after {
   content: '';
   display: block;
-  width: 42px;
-  height: 5px;
+  width: 36px;
+  height: 4px;
   border-radius: 999px;
-  background-color: var(--color-subtle);
-  margin: auto;
+  background-color: var(--color-placeholder);
+  position: absolute;
+  bottom: 10px;
+  transform: translateY(calc(-1 * var(--lift)));
+}
+.dates:not(.pulling, .instant) .handle::after {
+  transition: transform 160ms var(--tr-ease);
 }
 .handle:active {
   cursor: grabbing;
@@ -625,8 +724,7 @@ onBeforeUnmount(() => {
     background-color: var(--color-base);
   }
   .year:hover,
-  .passage:hover strong,
-  .edit:hover {
+  .passage:hover strong {
     text-decoration: underline;
   }
 }
@@ -642,6 +740,7 @@ onBeforeUnmount(() => {
 }
 @media (prefers-reduced-motion: reduce) {
   .dates,
+  .year-label,
   .details {
     transition: none;
   }
