@@ -6,19 +6,28 @@
  * and the photograph beside it. The date being read is blue and kept in
  * view; selecting a title goes to its passage.
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import type { NavEvent } from '../events'
 import { msg } from '../messages'
 import { ageAt, slotsOf } from './layout'
 
-defineProps<{
+const props = defineProps<{
+  short: boolean
   events: NavEvent[]
   era: boolean
   readingId: string | null
   birthYear: number | null
 }>()
 const emit = defineEmits<{ pick: [id: string]; size: [height: number] }>()
+
+// A collapsed list is a summary, not a cropped scrolling window.
+const slots = computed(() => {
+  const events = props.short
+    ? [props.events.find(e => e.id === props.readingId) ?? props.events[0]].filter(Boolean)
+    : props.events
+  return slotsOf(events, props.era)
+})
 
 const scroller = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
@@ -37,7 +46,7 @@ onBeforeUnmount(() => ro?.disconnect())
 function reveal(id: string, smooth = true) {
   const el = scroller.value
   const item = list.value?.querySelector<HTMLElement>(`[data-slot-of~="${CSS.escape(id)}"]`)
-  if (!el || !item || el.scrollHeight <= el.clientHeight) return
+  if (props.short || !el || !item || el.scrollHeight <= el.clientHeight) return
   const top = item.offsetTop - el.clientHeight / 2 + item.offsetHeight / 2
   el.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' })
 }
@@ -57,6 +66,7 @@ function onRow(first: string, e: MouseEvent) {
   <div
     ref="scroller"
     class="vt"
+    :class="{ 'vt--short': short }"
   >
     <ol
       ref="list"
@@ -64,7 +74,7 @@ function onRow(first: string, e: MouseEvent) {
       :aria-label="msg.trRulerLabel"
     >
       <li
-        v-for="s in slotsOf(events, era)"
+        v-for="s in slots"
         :key="s.events[0].id"
         class="vt__slot"
         :class="{ 'vt__slot--reading': has(s.events, readingId), 'vt__slot--single': s.events.length === 1 }"
@@ -195,7 +205,20 @@ function onRow(first: string, e: MouseEvent) {
 .vt__slot:not(.vt__slot--single) .vt__title {
   display: block;
   width: 100%;
-  padding-block: 4px;
+  min-height: 44px;
+}
+.vt--short {
+  mask-image: none;
+}
+.vt--short .vt__slot {
+  padding-block: 3px;
+}
+.vt--short .vt__title {
+  overflow-wrap: anywhere;
+}
+.vt__title[aria-current] {
+  color: var(--color-progressive);
+  font-weight: var(--font-weight-bold);
 }
 .vt__slot {
   cursor: pointer;

@@ -23,7 +23,7 @@
  * Native horizontal scrolling and arrow keys browse. The scrollbar is hidden
  * unless the reader is scrolling the timeline themselves.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { NavEvent } from '../events'
 import { msg } from '../messages'
@@ -108,6 +108,8 @@ onBeforeUnmount(() => ro?.disconnect())
 const moving = ref(false)
 let movingTimer: ReturnType<typeof setTimeout> | null = null
 function onScroll() {
+  // Horizontal keyboard navigation can scroll the strip during focus.
+  if (!scroller.value?.querySelector(':focus-visible')) dismissPreview()
   edges()
   emit('scrolled')
   if (performance.now() - userAt > 1000) return
@@ -151,7 +153,7 @@ function reveal(id: string, how: { center?: boolean; smooth?: boolean; follow?: 
   const x = cx(i)
   const view = el.clientWidth
   const left = Math.abs(el.scrollLeft)
-  const margin = props.blockW / 2
+  const margin = Math.min(view, props.blockW) / 2
   if (!how.center && x > left + margin && x < left + view - margin) return
   const target = Math.max(0, Math.min(trackW.value - view, x - view / 2))
   el.scrollTo({ left: rtl() ? -target : target, behavior: how.smooth ? 'smooth' : 'auto' })
@@ -160,7 +162,7 @@ function reveal(id: string, how: { center?: boolean; smooth?: boolean; follow?: 
 function focusBlock(id: string) {
   const b = scroller.value?.querySelector<HTMLElement>(`[data-event="${CSS.escape(id)}"]`)
   if (!b) return
-  reveal(id, { smooth: false })
+  reveal(id, { smooth: false, center: !rich.value })
   b.focus({ preventScroll: true })
 }
 function onKeydown(e: KeyboardEvent) {
@@ -170,20 +172,64 @@ function onKeydown(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   markUser()
-  // Event by event, in date order (a slot's titles one after another).
-  const last = props.events.length - 1
-  const i = props.events.findIndex((v) => v.id === id)
+  // The compact strip has one focus stop per date, the open ruler one per event.
+  const targets = rich.value ? props.events : slots.value.map((s) => s.events[0])
+  const last = targets.length - 1
+  const i = targets.findIndex((v) => v.id === id)
   const fwd = (e.key === 'ArrowRight') !== rtl()
   const j = e.key === 'Home' ? 0 : e.key === 'End' ? last : Math.max(0, Math.min(last, i + (fwd ? 1 : -1)))
-  focusBlock(props.events[j].id)
+  focusBlock(targets[j].id)
 }
 defineExpose({ reveal, focusBlock, el: scroller, sb })
 
 /** In the strip, a click between dates opens the timeline. */
+function expandGroup(id: string) {
+  emit('tap')
+  nextTick(() => focusBlock(id))
+}
 function onClick(e: MouseEvent) {
   // (A shared date in the strip opens it too: which of its events is the reader's choice.)
   if (!rich.value && !(e.target as HTMLElement).closest('[data-event]')) emit('tap')
 }
+
+// The scroller clips overflow. Place the preview outside it, below the visible strip.
+const preview = ref<{ text: string; x: number; y: number } | null>(null)
+let timer: ReturnType<typeof setTimeout> | undefined
+let lastPreview = -Infinity
+function dismissPreview() {
+  clearTimeout(timer)
+  if (preview.value) lastPreview = performance.now()
+  preview.value = null
+}
+function showPreview(event: Event, slot: Slot) {
+  if (rich.value) return
+  if (event.type === 'pointerenter' && !matchMedia('(hover: hover) and (pointer: fine)').matches) return
+  const item = event.currentTarget as HTMLElement
+  const focused = event.type === 'focusin'
+  if (focused && !(event.target as HTMLElement).matches(':focus-visible')) return
+  dismissPreview()
+  const show = () => {
+    if (!scroller.value || rich.value) return
+    const box = item.getBoundingClientRect()
+    const x = Math.max(128, Math.min(innerWidth - 128, box.left + box.width / 2))
+    preview.value = {
+      text: slot.events.map((e) => e.label).join(' · '),
+      x, y: scroller.value.getBoundingClientRect().bottom + 8,
+    }
+  }
+  if (focused || performance.now() - lastPreview < 300) show()
+  else timer = setTimeout(show, 150)
+}
+watch(rich, dismissPreview)
+onMounted(() => {
+  window.addEventListener('scroll', dismissPreview)
+  window.addEventListener('resize', dismissPreview)
+})
+onBeforeUnmount(() => {
+  dismissPreview()
+  window.removeEventListener('scroll', dismissPreview)
+  window.removeEventListener('resize', dismissPreview)
+})
 
 const px = (v: number) => `${Math.round(v * 10) / 10}px`
 </script>
@@ -248,8 +294,14 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
             insetInlineStart: px(cx(i) - blockW / 2),
             inlineSize: px(blockW),
             height: px(above(i) ? aboveItemH : belowItemH),
-            transform: `translateY(${px(above(i) ? axisY - stemNow - aboveItemH : axisY + stemNow)})`,
+            transform: `translateY(${px(above(i) ? axisY - stemNow : axisY + stemNow)}) translateY(${above(i) ? '-100%' : '0%'})`,
           }"
+          @pointerenter="showPreview($event, s)"
+          @pointerleave="dismissPreview"
+          @focusin="showPreview($event, s)"
+          @focusout="dismissPreview"
+          @keydown.esc="dismissPreview"
+          @pointerdown="dismissPreview"
         >
           <!-- One event: the whole block is its button. -->
           <button
@@ -260,7 +312,8 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
             :data-event="s.events[0].id"
             :aria-label="aria(s.events[0])"
             :aria-pressed="selectedId === s.events[0].id ? 'true' : 'false'"
-            :title="s.events[0].label"
+            :title="rich ? s.events[0].label : undefined"
+            :aria-current="readingId === s.events[0].id ? 'location' : undefined"
             :style="{ '--et-lines': above(i) ? geom.linesAbove : geom.linesBelow }"
             @click="emit('pick', s.events[0].id)"
           >
@@ -286,8 +339,23 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
             class="et__stack et__group"
             :class="{ 'et__block--on': has(s, selectedId), 'et__block--reading': has(s, readingId) }"
           >
-            <span class="et__date">{{ s.key }}</span>
+            <button
+              v-if="!rich"
+              type="button"
+              class="et__date et__shared"
+              :data-event="s.events[0].id"
+              :aria-label="msg.trSameDate(s.key, s.events.length) + ' · ' + s.events.map(e => e.label).join(' · ')"
+              :aria-current="has(s, readingId) ? 'location' : undefined"
+              @click.stop="expandGroup(s.events[0].id)"
+            >
+              {{ s.key }}
+            </button>
+            <span
+              v-else
+              class="et__date"
+            >{{ s.key }}</span>
             <ul
+              :inert="!rich || undefined"
               class="et__titles"
               :aria-label="msg.trSameDate(s.key, s.events.length)"
             >
@@ -299,12 +367,13 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
                   type="button"
                   class="et__pick"
                   :class="{ 'et__pick--on': selectedId === e.id, 'et__pick--reading': readingId === e.id }"
-                  :data-event="e.id"
+                  :data-event="rich ? e.id : undefined"
+                  :aria-current="rich && readingId === e.id ? 'location' : undefined"
                   :aria-label="aria(e)"
                   :aria-pressed="selectedId === e.id ? 'true' : 'false'"
                   :title="e.label"
                   :style="{ '--et-lines': linesPerTitle(above(i) ? geom.linesAbove : geom.linesBelow, s.events.length) }"
-                  @click="emit('pick', e.id)"
+                  @click.stop="emit('pick', e.id)"
                 >
                   {{ e.label }}
                 </button>
@@ -327,13 +396,55 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
         </li>
       </ol>
     </figure>
+    <Teleport to="body">
+      <div
+        v-if="preview"
+        aria-hidden="true"
+        class="et-preview"
+        :style="{ left: px(preview.x), top: px(preview.y) }"
+      >
+        {{ preview.text }}
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
+.et-preview {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  transform: translateX(-50%);
+  max-width: 220px;
+  line-height: var(--line-height-small);
+  padding: var(--spacing-50) var(--spacing-75);
+  background: var(--background-color-base);
+  color: var(--color-base);
+  border: var(--border-width-base) solid var(--border-color-subtle);
+  border-radius: var(--border-radius-base);
+  box-shadow: var(--box-shadow-small);
+  font-size: var(--font-size-small);
+  overflow-wrap: anywhere;
+}
+.et__shared {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.et--compact .et__date::after {
+  content: '';
+  position: absolute;
+  inset-inline: 25%;
+  height: 44px;
+}
+.et__item--above .et__date::after { bottom: -26px; }
+.et__item--below .et__date::after { top: -26px; }
+
 .et {
-  --et-ease: var(--transition-timing-function-user, ease-out);
-  --et-motion: var(--tr-motion, 240ms);
+  --et-ease: var(--tr-ease, ease-out);
+  --et-motion: var(--tr-motion, 220ms);
   position: relative;
   overflow-x: auto;
   overflow-y: hidden;
@@ -418,9 +529,10 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   /* A thin halo of the page around each point, so it sits on the line rather than in it. */
   box-shadow: 0 0 0 2px var(--background-color-base);
   transition:
-    background-color var(--transition-duration-base, 100ms),
-    border-color var(--transition-duration-base, 100ms),
-    box-shadow var(--transition-duration-base, 100ms);
+    transform 140ms ease-out,
+    background-color 140ms,
+    border-color 140ms,
+    box-shadow 140ms;
 }
 /* Approximate: open (its date text says how: "c.", "the 1970s"). */
 .et__dot--approx {
@@ -428,10 +540,7 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
 }
 /* The current (or, editing, the selected) event: a larger progressive point with a soft halo. */
 .et__dot--on {
-  inset-block-start: -5px;
-  width: 10px;
-  height: 10px;
-  margin-inline-start: -5px;
+  transform: scale(1.4);
   background: var(--color-progressive);
   border-color: var(--color-progressive);
   box-shadow:
@@ -451,6 +560,7 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   position: absolute;
   inset-block-start: 0;
   margin: 0;
+  /* Anchor above-date blocks at their lower edge as the image budget changes. */
   transition: transform var(--et-motion) var(--et-ease);
 }
 .et__stack {
@@ -483,6 +593,7 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   display: flex;
   flex-direction: column;
   gap: 2px;
+  align-items: center;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -518,7 +629,13 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   outline-offset: 1px;
 }
 .et__pick--reading {
-  color: var(--color-base);
+  color: var(--color-progressive);
+  font-weight: var(--font-weight-bold);
+}
+@media (pointer: coarse) {
+  .et--rich .et__pick {
+    min-height: 44px;
+  }
 }
 .et__pick--on {
   color: var(--color-progressive);
@@ -546,7 +663,7 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   transition:
     font-size var(--et-motion) var(--et-ease),
     line-height var(--et-motion) var(--et-ease),
-    color var(--transition-duration-base, 100ms);
+    color 140ms;
 }
 .et--compact .et__date {
   font-size: 15px;

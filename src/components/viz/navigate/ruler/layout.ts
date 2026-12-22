@@ -29,8 +29,8 @@ export function ageAt(date: NavEvent['date'], birthYear: number | null | undefin
   return from === to || from < 1 ? `aged ${to}` : `aged ${from}–${to}`
 }
 
-/** One motion value for every presentation change (Codex `--transition-timing-function-user` easing). */
-export const MOTION_MS = 240
+/** Longest panel transition (expansion). */
+export const MOTION_MS = 220
 
 /**
  * Slots: about six and a half events across the column (five to seven fully
@@ -160,16 +160,24 @@ export function richLayout(
    * the richest): a chosen image appears in the timeline being edited.
    */
   photoBudget = 0,
+  touch = false,
 ): RichLayout {
   const ladder = imagesFirst ? LADDER_IMAGES : LADDER
   const imgAbove = !photosBelowOnly && slots.some((s, i) => above(i) && s.image)
   const imgBelow = slots.some((s, i) => !above(i) && s.image)
+  // Shared dates have one touch target per event. Reserve the actual button
+  // stack before picking an image size, including the 2px gaps between titles.
+  const touchHeight = (upper: boolean) => touch
+    ? Math.max(0, ...slots.map((s, i) => above(i) === upper && s.events.length > 1 ? s.events.length * 46 - 2 : 0))
+    : 0
+  const aboveMin = touchHeight(true)
+  const belowMin = touchHeight(false)
   const make = (rr: Richness): RichLayout => {
     const linesAbove = Math.min(rr.lines, maxLines[0])
     const linesBelow = Math.min(rr.lines, maxLines[1])
     const r = { ...rr, lines: Math.max(linesAbove, linesBelow) }
-    const aboveH = sideH(r, linesAbove, imgAbove, ageLine)
-    const belowH = sideH(r, linesBelow, imgBelow, ageLine) + TRACK_FOOT
+    const aboveH = sideH(r, linesAbove, imgAbove, ageLine) + Math.max(0, aboveMin - linesAbove * LABEL_LINE)
+    const belowH = sideH(r, linesBelow, imgBelow, ageLine) + Math.max(0, belowMin - linesBelow * LABEL_LINE) + TRACK_FOOT
     return { ...r, linesAbove, linesBelow, imgAbove, aboveH, belowH, height: aboveH + belowH }
   }
   let fit: RichLayout | null = null

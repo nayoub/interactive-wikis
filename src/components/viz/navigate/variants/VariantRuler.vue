@@ -108,12 +108,7 @@ const isVertical = computed(() => presentation.value === 'vertical')
 const isPhotos = computed(() => presentation.value === 'photos')
 const ptRef = ref<InstanceType<typeof PhotoTimeline> | null>(null)
 /** Photo cards: large in the article, a short strip when docked. */
-const photoH = computed(() => (dock.stuck.value ? 104 : narrow.value ? 280 : 260))
-// Turned to photos, or the strip changed height: the card being read goes to the middle.
-watch([isPhotos, photoH], ([on]) => {
-  if (!on) return
-  nextTick(() => requestAnimationFrame(() => reading.value.id && ptRef.value?.reveal(reading.value.id, false)))
-})
+const photoH = computed(() => (dock.stuck.value ? 128 : narrow.value ? 280 : 260))
 const compact = computed(() => presentation.value === 'compact')
 /**
  * Hidden: the reader closed the docked timeline. It stays out of the way
@@ -128,18 +123,20 @@ watch(
     if (!c) dismissed.value = false
   },
 )
+const restoreBtn = ref<InstanceType<typeof CdxButton> | null>(null)
+function restore() {
+  dismissed.value = false
+  nextTick(() => root.value?.querySelector<HTMLElement>('.tr__ctrl button')?.focus({ preventScroll: true }))
+}
 function hide() {
   exploring.value = false
   dismissed.value = true
+  listOpen.value = false
+  nextTick(() => restoreBtn.value?.$el?.focus({ preventScroll: true }))
 }
 const vlist = ref<InstanceType<typeof VerticalTimeline> | null>(null)
 /** The vertical list's natural height (reported by the list itself). */
 const vlistNat = ref(0)
-// Turned vertical: start at the date being read.
-watch(isVertical, (v) => {
-  if (v) nextTick(() => requestAnimationFrame(() => reading.value.id && vlist.value?.reveal(reading.value.id, false)))
-})
-
 // ── Measurements ─────────────────────────────────────────────────────────
 const root = ref<HTMLElement | null>(null)
 const ctrlEl = ref<HTMLElement | null>(null)
@@ -158,8 +155,9 @@ watch([root, ctrlEl], () => {
 onBeforeUnmount(() => ro?.disconnect())
 
 // ── Geometry ─────────────────────────────────────────────────────────────
+const touch = window.matchMedia('(pointer: coarse)').matches
 const PADY = 2
-const HEAD = 40
+const HEAD = 48
 const editH = computed(() => (narrow.value ? 128 : 84))
 /** The editing bar (Undo, Cancel, Done), inside the panel under the editor. */
 const barH = computed(() => 48)
@@ -179,7 +177,7 @@ const slots = computed(() => slotsOf(events.value, era))
 const maxLines = computed(() => sideLines(slots.value, blockW.value))
 /** In flow (not docked), the timeline may be as rich as the reference figure. */
 const richOverview = computed(() =>
-  richLayout(slots.value, Math.max(cap.value, avail.value * 0.55) - 2 * PADY - HEAD - sb.value, maxLines.value, false, ageLine.value),
+  richLayout(slots.value, Math.max(cap.value, avail.value * 0.55) - 2 * PADY - HEAD - sb.value, maxLines.value, false, ageLine.value, false, 0, touch),
 )
 /** Docked and open (or editing): within the cap, the editing area included. */
 const richDocked = computed(() =>
@@ -194,8 +192,9 @@ const richDocked = computed(() =>
         false,
         // Editing may take up to 70% of the screen so the photographs being chosen show in the timeline.
         Math.round(avail.value * 0.7) - 2 * PADY - HEAD - sb.value - editH.value - barH.value,
+        touch,
       )
-    : richLayout(slots.value, cap.value - 2 * PADY - HEAD - sb.value, maxLines.value, false, ageLine.value),
+    : richLayout(slots.value, cap.value - 2 * PADY - HEAD - sb.value, maxLines.value, false, ageLine.value, false, 0, touch),
 )
 const rich = computed(() => (editing.value || (presentation.value === 'explore' && dock.stuck.value) ? richDocked.value : richOverview.value))
 const trackMode = computed<'rich' | 'compact'>(() => (compact.value ? 'compact' : 'rich'))
@@ -209,19 +208,18 @@ const regionH = computed(() => (editing.value && editEvent.value ? editH.value :
  * row), with the chevron to open it to half the screen. In the article it is as tall
  * as it needs, up to most of the screen.
  */
-const LIST_SHORT = 104
+const LIST_SHORT = 88
 const listOpen = ref(false)
+watch(view, () => {
+  listOpen.value = false
+  exploring.value = false
+})
 const listShort = computed(() => dock.stuck.value && !listOpen.value)
 const vlistH = computed(() =>
   listShort.value
     ? LIST_SHORT
     : Math.max(120, Math.min(vlistNat.value || 9999, Math.round(avail.value * (dock.stuck.value ? 0.5 : 0.7)) - 2 * PADY - HEAD)),
 )
-// The list's height changed: the date being read goes back to its middle once the panel has moved.
-watch(vlistH, () => {
-  if (!isVertical.value) return
-  setTimeout(() => reading.value.id && vlist.value?.reveal(reading.value.id, !reduced()), MOTION_MS + 20)
-})
 // Leaving the dock folds the list again for next time.
 watch(
   () => dock.stuck.value,
@@ -231,7 +229,7 @@ watch(
 )
 const panelH = computed(() =>
   hidden.value
-    ? 0
+    ? (narrow.value || touch ? 44 : 32)
     : isVertical.value
       ? 2 * PADY + HEAD + vlistH.value
       : isPhotos.value
@@ -240,7 +238,11 @@ const panelH = computed(() =>
 )
 
 // Every presentation change is a panel transition: hold native anchoring off until it lands.
+const keyboard = ref(false)
 const motion = ref<'expand' | 'collapse'>('expand')
+const duration = computed(() =>
+  keyboard.value || reduced() ? 0 : motion.value === 'expand' ? MOTION_MS : 160,
+)
 watch(panelH, (h, old) => {
   motion.value = h >= (old ?? 0) ? 'expand' : 'collapse'
   dock.holdAnchoring(settledNow)
@@ -334,17 +336,23 @@ async function read(e: NavEvent) {
   }
   const below = el.getBoundingClientRect().top > dock.sentinel.getBoundingClientRect().top
   const was = panelH.value
+  listOpen.value = false
   resume()
   if (below) dock.contracted.value = true
   await nextTick()
   if (panelH.value !== was) await settle()
   jumpTarget = e.id
-  await nav.jump(e, { travel: 'nearby' })
+  await nav.jump(e, { travel: keyboard.value ? 'instant' : 'nearby' })
 }
 
 // ── Keyboard inside the ruler (no global handlers) ───────────────────────
 function onKeydown(ev: KeyboardEvent) {
   if (ev.key !== 'Escape') return
+  if (isVertical.value && listOpen.value) {
+    listOpen.value = false
+    ev.preventDefault()
+    return
+  }
   if (editing.value) {
     if (authoring.currentId.value) {
       ev.preventDefault()
@@ -406,20 +414,25 @@ watch(editing, (on) => {
   }
 })
 
-// While reading (open or docked, not editing), the timeline brings the date being read to its
-// centre, unless the reader has just moved it sideways themselves.
+// A view swap mounts a fresh scroller even when the reading ID stays the same.
+// Align after Vue has applied its dimensions. Only scroll the ruler, never the page.
+function revealReading(follow: boolean) {
+  if (editing.value || hidden.value) return
+  const focused = track.value?.el?.querySelector<HTMLElement>('[data-event]:focus')
+  const id = (!follow && focused?.dataset.event) || reading.value.id || events.value[0]?.id
+  if (!id) return
+  const smooth = follow && !keyboard.value && !reduced()
+  if (isVertical.value) vlist.value?.reveal(id, smooth)
+  else if (isPhotos.value) ptRef.value?.reveal(id, smooth)
+  else track.value?.reveal(id, { center: true, smooth, follow })
+}
 watch(
-  () => reading.value.id,
-  (rid) => {
-    if (editing.value) return
-    // Back in the introduction (nothing read yet): the timeline returns to its beginning.
-    const id = rid ?? events.value[0]?.id
-    if (!id) return
-    if (isVertical.value) vlist.value?.reveal(id, !reduced())
-    else if (isPhotos.value) ptRef.value?.reveal(id, !reduced())
-    else track.value?.reveal(id, { center: true, smooth: !reduced(), follow: true })
-  },
+  [presentation, hidden, width, ctrlW, () => isVertical.value ? vlistH.value : isPhotos.value ? photoH.value : 0],
+  () => revealReading(false),
+  { flush: 'post' },
 )
+// While reading, follow the article unless the reader is browsing the ruler.
+watch(() => reading.value.id, () => revealReading(true), { flush: 'post' })
 
 // ── Scroll: docking and the reading anchor (genuine scrolling only) ──────
 const readingLine = () => {
@@ -431,7 +444,7 @@ const readingLine = () => {
 }
 let pending = false
 function onScroll() {
-  if (pending) return
+  if (pending || nav.jumping.value) return
   pending = true
   const run = () => {
     if (!pending) return
@@ -447,8 +460,12 @@ watch(
   () => nav.jumping.value,
   (j) => {
     if (j) return
-    if (jumpTarget) setReading(jumpTarget)
-    else updateReading(readingLine())
+    if (jumpTarget) {
+      // The jump wins over a prior sideways gesture and its own last scroll frame.
+      pending = false
+      setReading(jumpTarget)
+      nextTick(() => revealReading(false))
+    } else updateReading(readingLine())
     jumpTarget = null
   },
 )
@@ -491,10 +508,12 @@ const px = (n: number) => `${Math.round(n)}px`
     <section
       ref="root"
       class="tr"
-      :class="[`tr--${presentation}`, `tr--${motion}`, { 'tr--stuck': dock.stuck.value, 'tr--narrow': narrow, 'tr--editing': editing, 'tr--hidden': hidden }]"
+      :class="[`tr--${presentation}`, `tr--${motion}`, { 'tr--stuck': dock.stuck.value, 'tr--narrow': narrow, 'tr--editing': editing, 'tr--hidden': hidden, 'tr--instant': keyboard }]"
       :inert="hidden || undefined"
-      :style="{ height: px(panelH), '--tr-motion': `${MOTION_MS}ms`, '--tr-ctrl': px(ctrlW) }"
+      :style="{ height: px(panelH), '--tr-motion': `${duration}ms`, '--tr-ctrl': px(ctrlW) }"
       aria-labelledby="tr-title"
+      @pointerdown.capture="keyboard = false"
+      @keydown.capture="keyboard = true"
       @keydown="onKeydown"
     >
       <!-- Header (open only): the title and Edit timeline. -->
@@ -591,6 +610,7 @@ const px = (n: number) => `${Math.round(n)}px`
       >
         <VerticalTimeline
           ref="vlist"
+          :short="listShort"
           :events="events"
           :era="era"
           :reading-id="reading.id"
@@ -621,8 +641,8 @@ const px = (n: number) => `${Math.round(n)}px`
         ref="track"
         class="tr__track"
         :events="events"
-        :slot-w="slot"
-        :block-w="blockW"
+        :slot-w="compact && narrow ? 84 : slot"
+        :block-w="compact && narrow ? 152 : blockW"
         :mode="trackMode"
         :geom="rich"
         :era="era"
@@ -663,6 +683,18 @@ const px = (n: number) => `${Math.round(n)}px`
         @done="authoring.done()"
       />
     </section>
+    <CdxButton
+      v-if="hidden"
+      ref="restoreBtn"
+      class="tr-restore"
+      weight="quiet"
+      @pointerdown="keyboard = false"
+      @keydown="keyboard = true"
+      @click="restore"
+    >
+      <CdxIcon :icon="cdxIconExpand" />
+      {{ msg.trShowTimeline }}
+    </CdxButton>
   </Teleport>
   <!-- Phones, docked: the strip's surface, full bleed (outside the clipped text column). -->
   <Teleport
@@ -674,7 +706,7 @@ const px = (n: number) => `${Math.round(n)}px`
       class="tr-bleed"
       :class="{ 'tr-bleed--editing': editing }"
       aria-hidden="true"
-      :style="{ top: px(dock.header.value), height: px(panelH), '--tr-motion': `${MOTION_MS}ms` }"
+      :style="{ top: px(dock.header.value), height: px(panelH), '--tr-motion': `${duration}ms` }"
     />
   </Teleport>
   <ImagePicker
@@ -692,7 +724,7 @@ const px = (n: number) => `${Math.round(n)}px`
 <style scoped>
 /* Thin top and bottom rules, the article's own surface and type (as in the earlier figure). */
 .tr {
-  --tr-ease: var(--transition-timing-function-user, ease-out);
+  --tr-ease: cubic-bezier(0.23, 1, 0.32, 1);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -749,7 +781,7 @@ const px = (n: number) => `${Math.round(n)}px`
     0 1px 0 var(--border-color-subtle),
     0 8px 24px -16px rgba(0, 0, 0, 0.35);
   pointer-events: none;
-  transition: height var(--tr-motion, 240ms) var(--transition-timing-function-user, ease-out);
+  transition: height var(--tr-motion, 220ms) cubic-bezier(0.23, 1, 0.32, 1);
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .tr-bleed {
@@ -843,19 +875,44 @@ const px = (n: number) => `${Math.round(n)}px`
   min-height: 32px;
   padding: 0 var(--spacing-25);
 }
-/* Closed while scrolled away: nothing left in the page until the reader scrolls back up. */
+@media (pointer: coarse), (max-width: 720px) {
+  .tr__ctrl .tr__mode, .tr-restore {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .tr .tr__ctrl { gap: 0; }
+  .tr__top { gap: var(--spacing-25); }
+  .tr:not(.tr--compact) .tr__edit { min-height: 44px; }
+  .tr .tr__top { padding-block-start: 0; align-items: center; }
+}
+@media (max-width: 360px) {
+  .tr:not(.tr--editing) .tr__title { position: absolute; clip-path: inset(50%); }
+  .tr--compact :deep(.et__date) { font-size: 13px; }
+  .tr--compact :deep(.et) { mask-image: none; }
+}
+.tr-restore {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  width: 100%;
+  background-color: var(--background-color-base);
+  border-bottom: var(--border-width-base) solid var(--border-color-subtle);
+}
+.tr--instant,
+.tr--instant :deep(*) {
+  transition: none !important;
+}
 .tr--hidden {
+  border-width: 0;
   padding: 0;
   border-color: transparent;
   box-shadow: none;
   visibility: hidden;
-  transition:
-    height var(--tr-motion) var(--tr-ease),
-    visibility 0s linear var(--tr-motion);
+  transition: height var(--tr-motion) var(--tr-ease);
 }
 .tr__ctrl {
   position: absolute;
-  inset-block-start: 8px;
+  inset-block-start: 4px;
   inset-inline-end: 0;
   z-index: 3;
   display: flex;
@@ -864,10 +921,10 @@ const px = (n: number) => `${Math.round(n)}px`
 }
 .tr--compact .tr__ctrl {
   inset-block-start: 50%;
-  transform: translateY(-60%);
+  transform: translateY(-50%);
 }
 .tr__track {
-  transition: margin var(--tr-motion) var(--tr-ease);
+  flex: none;
 }
 /* Docked: the dates end before the controls, so none is hidden under them. */
 .tr--compact .tr__track {

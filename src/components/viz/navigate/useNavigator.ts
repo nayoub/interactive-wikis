@@ -37,10 +37,12 @@ const behavior = (): ScrollBehavior => (reducedMotion() ? 'auto' : 'smooth')
  * several screens.
  */
 export interface Travel {
-  travel?: 'smooth' | 'nearby'
+  travel?: 'smooth' | 'nearby' | 'instant'
 }
-const behaviorFor = (dy: number, how: Travel = {}): ScrollBehavior =>
-  how.travel === 'nearby' && Math.abs(dy) > window.innerHeight * 1.5 ? 'auto' : behavior()
+function behaviorFor(dy: number, how: Travel = {}): ScrollBehavior {
+  if (how.travel === 'instant') return 'instant'
+  return how.travel === 'nearby' && Math.abs(dy) > window.innerHeight * 1.5 ? 'auto' : behavior()
+}
 /** One layout pass (or a short wait where frames are throttled, as in a background tab). */
 const frame = () =>
   new Promise<void>((r) => {

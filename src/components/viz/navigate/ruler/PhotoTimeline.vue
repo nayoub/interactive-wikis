@@ -28,8 +28,8 @@ const emit = defineEmits<{ pick: [id: string] }>()
 const scroller = ref<HTMLElement | null>(null)
 const slots = computed(() => slotsOf(props.events, props.era))
 const has = (events: NavEvent[], id: string | null) => !!id && events.some((e) => e.id === id)
-/** Square frames, every card the same (with or without a photograph). */
-const cardW = computed(() => props.height)
+/** Leave space for two lines and separate hit areas on shared dates. */
+const cardW = computed(() => props.short ? 184 : props.height)
 
 /** A larger rendition of a Wikimedia thumbnail (cards are bigger than the timeline's thumbnails). */
 function bigger(src: string): string {
@@ -44,7 +44,7 @@ function reveal(id: string, smooth = true) {
   const el = scroller.value
   const card = el?.querySelector<HTMLElement>(`[data-slot-of~="${CSS.escape(id)}"]`)
   if (!el || !card) return
-  const left = card.offsetLeft - (el.clientWidth - card.offsetWidth) / 2
+  const left = el.scrollLeft + card.getBoundingClientRect().left - el.getBoundingClientRect().left - (el.clientWidth - card.offsetWidth) / 2
   el.scrollTo({ left: Math.max(0, left), behavior: smooth ? 'smooth' : 'auto' })
 }
 defineExpose({ reveal })
@@ -138,8 +138,8 @@ defineExpose({ reveal })
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition:
-    box-shadow 200ms ease,
-    transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    box-shadow 180ms ease-out,
+    transform 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 /* Clickable: a pointer, an underlined title on hover, and the card gives slightly under a press. */
 .pt__card:active {
@@ -147,8 +147,9 @@ defineExpose({ reveal })
   transition-duration: 80ms;
 }
 /* The date being read: a blue frame drawn inside the card (the strip leaves no room outside it). */
-.pt__card--reading::after,
-.pt__card:has(.pt__title:focus-visible)::after {
+.pt__card::after {
+  opacity: 0;
+  transition: opacity 180ms ease-out;
   content: '';
   position: absolute;
   inset: 0;
@@ -157,6 +158,10 @@ defineExpose({ reveal })
     inset 0 0 0 3px var(--border-color-progressive, #36c),
     inset 0 0 0 4px rgba(255, 255, 255, 0.5);
   pointer-events: none;
+}
+.pt__card--reading::after,
+.pt__card:has(.pt__title:focus-visible)::after {
+  opacity: 1;
 }
 .pt__img {
   position: absolute;
@@ -229,8 +234,23 @@ defineExpose({ reveal })
   font-size: 12px;
   line-height: 15px;
 }
-.pt--short .pt__title {
-  -webkit-line-clamp: 1;
+.pt__title:not(.pt__title--cover) {
+  min-height: 44px;
+  width: 100%;
+  padding-inline: var(--spacing-25);
+}
+.pt__title[aria-current], .pt__title:focus-visible {
+  font-weight: var(--font-weight-bold);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pt__text:has(.pt__title--cover) {
+  top: 0;
+  justify-content: flex-end;
+  background: linear-gradient(transparent 35%, rgb(0 0 0 / 80%));
+}
+.pt__text:has(.pt__title + .pt__title) {
+  background: linear-gradient(transparent, rgb(0 0 0 / 65%) 25%);
 }
 /* One event: the whole card is its button. */
 .pt__title--cover::after {
@@ -257,7 +277,7 @@ defineExpose({ reveal })
 .pt__card--plain {
   background: var(--background-color-interactive-subtle, #f8f9fa);
 }
-.pt__card--plain .pt__text,
+.pt__card--plain .pt__text:has(.pt__title),
 .pt__card--plain .pt__date {
   background: none;
   color: var(--color-base);
@@ -274,7 +294,7 @@ defineExpose({ reveal })
   color: var(--color-progressive);
 }
 @media (prefers-reduced-motion: reduce) {
-  .pt__card {
+  .pt__card, .pt__card::after {
     transition: none;
   }
   .pt__card:active {
