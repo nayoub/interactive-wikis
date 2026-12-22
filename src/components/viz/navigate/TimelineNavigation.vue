@@ -14,7 +14,7 @@
  * so a timeline can be made on any of them.
  * Changing the variant keeps the selected event.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, type Component } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import { CdxMessage, CdxProgressBar } from '@wikimedia/codex'
 import { cdxIconCalendar } from '@wikimedia/codex-icons'
@@ -54,7 +54,11 @@ import VariantPaired from './variants/VariantPaired.vue'
  * `standalone`: one variant on its own page (for sharing), without the menu that
  * switches variants and prototypes; the header keeps ProtoWiki's own user menu.
  */
-const props = defineProps<{ standalone?: VariantId }>()
+const props = defineProps<{
+  standalone?: VariantId
+  /** Optional reader exploration. The authored data and editor stay the same. */
+  rulerReader?: Component
+}>()
 
 const route = useRoute()
 const router = useRouter()
@@ -369,7 +373,7 @@ provide(NAV, provided)
     </div>
 
     <component
-      :is="VARIANT_COMPONENTS[variant]"
+      :is="variant === 'ruler' && rulerReader && !authoring.editing.value ? rulerReader : VARIANT_COMPONENTS[variant]"
       v-if="ctx"
       :key="`${variant}:${articleId}`"
     />

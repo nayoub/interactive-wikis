@@ -202,6 +202,7 @@ const rich = computed(() => (editing.value || (presentation.value === 'explore' 
 const trackMode = computed<'rich' | 'compact'>(() => (compact.value ? 'compact' : 'rich'))
 const trackH = computed(() => (trackMode.value === 'rich' ? rich.value.height : COMPACT.height) + sb.value)
 const headH = computed(() => (compact.value ? 0 : HEAD))
+const editEvent = computed(() => (authoring.currentId.value ? (events.value.find((e) => e.id === authoring.currentId.value) ?? null) : null))
 /** The event editor appears only with an event selected (no empty state); the track keeps its size either way. */
 const regionH = computed(() => (editing.value && editEvent.value ? editH.value : 0))
 /** Vertical: as tall as the list, up to most of the screen in the article, or half of it when docked. */
@@ -287,7 +288,6 @@ const linkedPages = computed<string[]>(() => {
     .slice(0, 6)
     .map((f) => f.title)
 })
-const editEvent = computed(() => (authoring.currentId.value ? (events.value.find((e) => e.id === authoring.currentId.value) ?? null) : null))
 function pick(id: string) {
   const e = events.value.find((v) => v.id === id)
   if (!e) return
