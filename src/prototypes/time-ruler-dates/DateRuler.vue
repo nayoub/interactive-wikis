@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component, type Ref } from 'vue'
 import { CdxButton, CdxIcon, CdxToggleButton } from '@wikimedia/codex'
 import { cdxIconClose, cdxIconEdit, cdxIconImageGallery } from '@wikimedia/codex-icons'
 import { NAV, type NavContext } from '@/components/viz/navigate/context'
@@ -12,6 +12,7 @@ import { useHorizontalBrowse } from '@/components/viz/navigate/ruler/useHorizont
 import PhotoTimeline from '@/components/viz/navigate/ruler/PhotoTimeline.vue'
 import { groupYears, gapThreshold, type Year } from './years'
 
+const props = defineProps<{ carousel?: Component }>()
 const ctx = inject(NAV) as NavContext & { leadMount: Ref<HTMLElement | null> }
 const { nav, authoring, leadMount } = ctx
 const events = authoring.events
@@ -62,6 +63,7 @@ let drag:
 let suppressClick = false
 function begin(e: PointerEvent) {
   if (drag || !e.isPrimary || e.button !== 0) return
+  outgoing.value = undefined
   syncYear()
   const base = (panel.value?.getBoundingClientRect().height ?? height.value) - closedHeight
   drag = { id: e.pointerId, start: e.clientY, base, last: e.clientY, time: e.timeStamp, speed: 0 }
@@ -132,8 +134,11 @@ function center(group: Year, smooth: boolean) {
   if (!el || !button) return
   manualStrip = false
   const rect = button.getBoundingClientRect()
+  const offset = rect.left + rect.width / 2 - el.getBoundingClientRect().left - el.clientWidth / 2
+  // Adjacent cards can share a year. A subpixel scrollBy can snap to the next year.
+  if (props.carousel && Math.abs(offset) < 1) return
   el.scrollBy({
-    left: rect.left + rect.width / 2 - el.getBoundingClientRect().left - el.clientWidth / 2,
+    left: offset,
     behavior: smooth && !instant() ? 'smooth' : 'instant',
   })
 }
@@ -170,19 +175,36 @@ function syncYear() {
   preview.value = group.events[0].id
   gallery.value?.reveal(preview.value, false)
 }
-function previewPhoto(id: string) {
+function previewEvent(id: string) {
+  if (props.carousel && !open.value) return
   preview.value = id
   center(selected.value, !instant())
 }
+// Keep the outgoing card still while the year strip returns to the article.
+const outgoing = ref<string>()
 watch(open, (expanded) => {
-  if (expanded) syncYear()
-  else nextTick(resetGalleryAfterClose)
+  if (expanded) {
+    outgoing.value = undefined
+    syncYear()
+  } else {
+    // Browsing is temporary in the carousel. A deliberate jump owns its destination.
+    if (props.carousel && !picking) {
+      outgoing.value = active.value
+      manualStrip = false
+      preview.value = undefined
+      if (selected.value) center(selected.value, true)
+    }
+    nextTick(resetGalleryAfterClose)
+  }
 })
 async function resetGalleryAfterClose() {
   const panelEl = panel.value
   if (!panelEl) return
   await Promise.allSettled(panelEl.getAnimations().map((a) => a.finished))
-  if (!open.value && pull.value === undefined) photos.value = false
+  if (!open.value && pull.value === undefined) {
+    photos.value = false
+    outgoing.value = undefined
+  }
 }
 watch(photos, (enabled) => {
   if (enabled) nextTick(() => gallery.value?.reveal(active.value, false))
@@ -231,13 +253,16 @@ function arrow(e: KeyboardEvent, i: number) {
   el.querySelectorAll('button')[j]?.focus({ preventScroll: true })
   center(years.value[j], false)
 }
+let picking = false
 let target: string | undefined
 async function jump(event: NavEvent) {
   if (!nav.resolve(event)) return nav.announce(msg.trMissing)
+  picking = true
   open.value = false
   await nextTick()
   if (!settled())
     await Promise.allSettled(panel.value?.getAnimations().map((a) => a.finished) ?? [])
+  picking = false
   if (!panel.value?.isConnected) return
   preview.value = undefined
   target = event.id
@@ -392,14 +417,25 @@ onBeforeUnmount(() => {
             v-if="photos"
             ref="gallery"
             :events="events"
-            :reading-id="active"
+            :reading-id="outgoing ?? active"
             :era="ctx.era"
             :birth-year="ctx.article.subject.birth?.y ?? null"
             :height="extent - 28"
             sync-browse
             short
-            @browse="previewPhoto"
+            @browse="previewEvent"
             @pick="(id) => jump(events.find((e) => e.id === id)!)"
+          />
+          <component
+            :is="carousel"
+            v-else-if="carousel"
+            :years="years"
+            :active="outgoing ?? active"
+            :open="open"
+            :instant="instant() || pull !== undefined"
+            :era="ctx.era"
+            @browse="previewEvent"
+            @pick="jump"
           />
           <div
             v-else
@@ -428,7 +464,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="meta">
-            <span>{{ photos ? '' : extraDate }}</span>
+            <span>{{ photos || carousel ? '' : extraDate }}</span>
             <CdxButton
               weight="quiet"
               :aria-label="msg.trEditTimeline"
