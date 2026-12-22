@@ -25,6 +25,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { useHorizontalBrowse } from './useHorizontalBrowse'
 import type { NavEvent } from '../events'
 import { msg } from '../messages'
 import { formatWhen, timeKind } from '../time'
@@ -78,6 +79,7 @@ const credit = (e: NavEvent) =>
   e.image?.source === 'commons' ? [e.image.caption, e.image.artist, e.image.license].filter(Boolean).join(' · ') : (e.image?.caption ?? '')
 
 // ── Scrolling ────────────────────────────────────────────────────────────
+const { browsing, recent, markUser, onTouchStart, onTouchMove, onTouchEnd, onWheel, onPointerDown } = useHorizontalBrowse()
 const scroller = ref<HTMLElement | null>(null)
 const sb = ref(0)
 const more = ref({ start: false, end: false })
@@ -112,33 +114,12 @@ function onScroll() {
   if (!scroller.value?.querySelector(':focus-visible')) dismissPreview()
   edges()
   emit('scrolled')
-  if (performance.now() - userAt > 1000) return
+  if (!recent(1000)) return
   moving.value = true
   if (movingTimer) clearTimeout(movingTimer)
   movingTimer = setTimeout(() => (moving.value = false), 900)
 }
 onBeforeUnmount(() => movingTimer && clearTimeout(movingTimer))
-/** The reader's own horizontal gesture: following the reading position waits for it. */
-let userAt = 0
-const markUser = () => (userAt = performance.now())
-/** A sideways swipe on the timeline is the reader's; a vertical one scrolls the page. */
-let touch0: { x: number; y: number } | null = null
-const onTouchStart = (e: TouchEvent) => (touch0 = { x: e.touches[0].clientX, y: e.touches[0].clientY })
-const onTouchMove = (e: TouchEvent) => {
-  if (!touch0) return
-  const dx = Math.abs(e.touches[0].clientX - touch0.x)
-  const dy = Math.abs(e.touches[0].clientY - touch0.y)
-  if (dx > 6 && dx > dy) markUser()
-}
-/** A mouse press (dragging the scrollbar, a click); touches are judged by direction instead. */
-const onPointerDown = (e: PointerEvent) => {
-  if (e.pointerType !== 'touch') markUser()
-}
-/** Only a sideways wheel is the reader moving the timeline; scrolling the page over it is not. */
-const onWheel = (e: WheelEvent) => {
-  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) markUser()
-}
-
 const rtl = () => !!scroller.value && getComputedStyle(scroller.value).direction === 'rtl'
 /**
  * Bring event `id` into view (only when it is not already comfortably visible,
@@ -149,7 +130,7 @@ function reveal(id: string, how: { center?: boolean; smooth?: boolean; follow?: 
   const el = scroller.value
   const i = slotOf(id)
   if (!el || i < 0 || el.scrollWidth <= el.clientWidth) return
-  if (how.follow && performance.now() - userAt < 1500) return
+  if (how.follow && browsing()) return
   const x = cx(i)
   const view = el.clientWidth
   const left = Math.abs(el.scrollLeft)
@@ -248,6 +229,8 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
     @pointerdown="onPointerDown"
     @touchstart.passive="onTouchStart"
     @touchmove.passive="onTouchMove"
+    @touchend.passive="onTouchEnd"
+    @touchcancel.passive="onTouchEnd"
   >
     <figure
       class="et__track"
@@ -470,8 +453,10 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
 .et--moving::-webkit-scrollbar-thumb {
   background-color: var(--border-color-base);
 }
-.et::-webkit-scrollbar-thumb:hover {
-  background-color: var(--color-placeholder);
+@media (hover: hover) and (pointer: fine) {
+  .et::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-placeholder);
+  }
 }
 @supports not selector(::-webkit-scrollbar) {
   .et {
@@ -621,8 +606,10 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   overflow-wrap: break-word;
   cursor: pointer;
 }
-.et__pick:hover {
-  color: var(--color-progressive--hover, var(--color-progressive));
+@media (hover: hover) and (pointer: fine) {
+  .et__pick:hover {
+    color: var(--color-progressive--hover, var(--color-progressive));
+  }
 }
 .et__pick:focus-visible {
   outline: var(--border-width-thick) solid var(--outline-color-progressive--focus);
@@ -660,10 +647,7 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   font-variant-numeric: tabular-nums;
   unicode-bidi: plaintext;
   text-decoration: none;
-  transition:
-    font-size var(--et-motion) var(--et-ease),
-    line-height var(--et-motion) var(--et-ease),
-    color 140ms;
+  transition: color 140ms;
 }
 .et--compact .et__date {
   font-size: 15px;
@@ -720,9 +704,11 @@ const px = (v: number) => `${Math.round(v * 10) / 10}px`
   opacity: 0;
   transition: opacity 60ms linear;
 }
-.et__block:hover .et__label,
-.et__block:hover .et__date {
-  color: var(--color-progressive--hover, var(--color-progressive));
+@media (hover: hover) and (pointer: fine) {
+  .et__block:hover .et__label,
+  .et__block:hover .et__date {
+    color: var(--color-progressive--hover, var(--color-progressive));
+  }
 }
 .et__block:focus {
   outline: none;

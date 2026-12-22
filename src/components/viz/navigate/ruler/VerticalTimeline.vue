@@ -208,6 +208,9 @@ function onRow(first: string, e: MouseEvent) {
   min-height: 44px;
 }
 .vt--short {
+  /* A single summary row must pass vertical swipes through to the article. */
+  overflow-y: visible;
+  overscroll-behavior: auto;
   mask-image: none;
 }
 .vt--short .vt__slot {
@@ -227,8 +230,10 @@ function onRow(first: string, e: MouseEvent) {
 .vt__slot:active {
   background-color: var(--background-color-interactive-subtle--active, rgba(0, 0, 0, 0.06));
 }
-.vt__title:hover {
-  color: var(--color-progressive--hover, var(--color-progressive));
+@media (hover: hover) and (pointer: fine) {
+  .vt__title:hover {
+    color: var(--color-progressive--hover, var(--color-progressive));
+  }
 }
 .vt__title:focus-visible {
   outline: var(--border-width-thick) solid var(--outline-color-progressive--focus);

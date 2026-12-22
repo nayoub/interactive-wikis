@@ -9,6 +9,7 @@
  */
 import { computed, ref } from 'vue'
 
+import { useHorizontalBrowse } from './useHorizontalBrowse'
 import type { NavEvent } from '../events'
 import { msg } from '../messages'
 import { ageAt, slotsOf } from './layout'
@@ -25,6 +26,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ pick: [id: string] }>()
 
+const { browsing, onTouchStart, onTouchMove, onTouchEnd, onWheel, onPointerDown } = useHorizontalBrowse()
 const scroller = ref<HTMLElement | null>(null)
 const slots = computed(() => slotsOf(props.events, props.era))
 const has = (events: NavEvent[], id: string | null) => !!id && events.some((e) => e.id === id)
@@ -40,7 +42,8 @@ function bigger(src: string): string {
 }
 
 /** Bring the card of the date being read to the middle (the strip's own scroll only). */
-function reveal(id: string, smooth = true) {
+function reveal(id: string, smooth = true, follow = false) {
+  if (follow && browsing()) return
   const el = scroller.value
   const card = el?.querySelector<HTMLElement>(`[data-slot-of~="${CSS.escape(id)}"]`)
   if (!el || !card) return
@@ -56,6 +59,12 @@ defineExpose({ reveal })
     class="pt"
     :class="{ 'pt--short': short }"
     :style="{ height: `${height}px`, '--pt-card-w': `${cardW}px` }"
+    @wheel.passive="onWheel"
+    @pointerdown="onPointerDown"
+    @touchstart.passive="onTouchStart"
+    @touchmove.passive="onTouchMove"
+    @touchend.passive="onTouchEnd"
+    @touchcancel.passive="onTouchEnd"
   >
     <ol
       class="pt__list"
@@ -139,12 +148,11 @@ defineExpose({ reveal })
   -webkit-tap-highlight-color: transparent;
   transition:
     box-shadow 180ms ease-out,
-    transform 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    transform 120ms var(--tr-ease);
 }
 /* Clickable: a pointer, an underlined title on hover, and the card gives slightly under a press. */
 .pt__card:active {
-  transform: scale(0.98);
-  transition-duration: 80ms;
+  transform: scale(0.97);
 }
 /* The date being read: a blue frame drawn inside the card (the strip leaves no room outside it). */
 .pt__card::after {
@@ -172,8 +180,8 @@ defineExpose({ reveal })
   object-fit: cover;
 }
 /* Under the pointer the title reads as a link (underlined), as links do on the wiki. */
-@media (hover: hover) {
-  .pt__card:hover .pt__title {
+@media (hover: hover) and (pointer: fine) {
+  .pt__title:hover {
     text-decoration: underline;
     text-underline-offset: 2px;
   }
@@ -239,7 +247,8 @@ defineExpose({ reveal })
   width: 100%;
   padding-inline: var(--spacing-25);
 }
-.pt__title[aria-current], .pt__title:focus-visible {
+.pt__title:not(.pt__title--cover)[aria-current],
+.pt__title:focus-visible {
   font-weight: var(--font-weight-bold);
   text-decoration: underline;
   text-underline-offset: 2px;

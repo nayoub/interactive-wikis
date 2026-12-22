@@ -212,8 +212,10 @@ const credit = computed(() => {
   height: 40px;
   object-fit: cover;
 }
-.rr__thumb:hover {
-  border-color: var(--border-color-progressive--hover, var(--color-progressive));
+@media (hover: hover) and (pointer: fine) {
+  .rr__thumb:hover {
+    border-color: var(--border-color-progressive--hover, var(--color-progressive));
+  }
 }
 .rr__thumb:focus-visible,
 .rr__link:focus-visible {
@@ -229,8 +231,10 @@ const credit = computed(() => {
   font: inherit;
   cursor: pointer;
 }
-.rr__link:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .rr__link:hover {
+    text-decoration: underline;
+  }
 }
 .rr__link--destructive {
   color: var(--color-destructive);

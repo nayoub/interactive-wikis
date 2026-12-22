@@ -161,6 +161,8 @@ const HEAD = 48
 const editH = computed(() => (narrow.value ? 128 : 84))
 /** The editing bar (Undo, Cancel, Done), inside the panel under the editor. */
 const barH = computed(() => 48)
+// Leave room for three date markers beside the expand and hide buttons.
+const compactSlot = computed(() => Math.min(92, Math.max(64, (width.value - ctrlW.value - 4) / 3)))
 const slot = computed(() => slotFor(width.value, narrow.value))
 const blockW = computed(() => blockFor(slot.value, narrow.value))
 const sb = computed(() => track.value?.sb ?? 0)
@@ -307,10 +309,14 @@ watch(
   (p) => {
     const a = document.activeElement as HTMLElement | null
     if (!a || !root.value?.contains(a)) return
-    if (p === 'compact' && a.closest('.tr__top')) nextTick(focusModeButton)
+    if (p === 'compact' && (a.closest('.tr__top') || (narrow.value && a.closest('.tr__orient')))) nextTick(focusModeButton)
   },
   { flush: 'pre' },
 )
+function closeTimeline() {
+  view.value = 'line'
+  resume()
+}
 function explore() {
   exploring.value = true
 }
@@ -318,10 +324,12 @@ function resume() {
   exploring.value = false
 }
 /** The one chevron, once the timeline has docked (or is open beyond the overview). */
-const showToggle = computed(() => !editing.value && presentation.value !== 'overview' && !isVertical.value && !isPhotos.value)
+const showToggle = computed(() => !editing.value && (
+  presentation.value === 'explore' || compact.value || (isPhotos.value && narrow.value && dock.stuck.value)
+))
 const toggle = computed(() =>
-  presentation.value === 'explore'
-    ? { label: msg.trCloseTimeline, icon: cdxIconCollapse, run: resume, expanded: true }
+  presentation.value === 'explore' || isPhotos.value
+    ? { label: msg.trCloseTimeline, icon: cdxIconCollapse, run: closeTimeline, expanded: true }
     : { label: msg.trOpenTimeline, icon: cdxIconExpand, run: explore, expanded: false },
 )
 
@@ -360,9 +368,9 @@ function onKeydown(ev: KeyboardEvent) {
     }
     return
   }
-  if (exploring.value) {
+  if (exploring.value || (isPhotos.value && showToggle.value)) {
     ev.preventDefault()
-    resume()
+    closeTimeline()
   }
 }
 
@@ -423,7 +431,7 @@ function revealReading(follow: boolean) {
   if (!id) return
   const smooth = follow && !keyboard.value && !reduced()
   if (isVertical.value) vlist.value?.reveal(id, smooth)
-  else if (isPhotos.value) ptRef.value?.reveal(id, smooth)
+  else if (isPhotos.value) ptRef.value?.reveal(id, smooth, follow)
   else track.value?.reveal(id, { center: true, smooth, follow })
 }
 watch(
@@ -569,7 +577,7 @@ const px = (n: number) => `${Math.round(n)}px`
           <CdxIcon :icon="listOpen ? cdxIconCollapse : cdxIconExpand" />
         </CdxButton>
         <CdxToggleButton
-          v-if="narrow && !editing"
+          v-if="narrow && !compact && !editing"
           v-model="vertical"
           quiet
           class="tr__mode tr__orient"
@@ -579,7 +587,7 @@ const px = (n: number) => `${Math.round(n)}px`
           <CdxIcon :icon="cdxIconListBullet" />
         </CdxToggleButton>
         <CdxToggleButton
-          v-if="!editing"
+          v-if="!editing && !(narrow && compact)"
           v-model="photos"
           quiet
           class="tr__mode tr__orient"
@@ -602,57 +610,62 @@ const px = (n: number) => `${Math.round(n)}px`
       </div>
 
       <!-- The timeline: one surface, dates always visible. -->
-      <!-- Phones, turned: the same events top to bottom. -->
-      <div
-        v-if="isVertical"
-        class="tr__vlist"
-        :style="{ height: px(vlistH) }"
-      >
-        <VerticalTimeline
-          ref="vlist"
-          :short="listShort"
-          :events="events"
-          :era="era"
-          :reading-id="reading.id"
-          :birth-year="birthYear"
-          @pick="pick"
-          @size="(h) => (vlistNat = h)"
-        />
+      <div class="tr__views">
+        <Transition
+          name="tr-view"
+          @before-leave="(el) => el.setAttribute('inert', '')"
+        >
+          <div
+            v-if="isVertical"
+            class="tr__vlist"
+            :style="{ height: px(vlistH) }"
+          >
+            <VerticalTimeline
+              ref="vlist"
+              :short="listShort"
+              :events="events"
+              :era="era"
+              :reading-id="reading.id"
+              :birth-year="birthYear"
+              @pick="pick"
+              @size="(h) => (vlistNat = h)"
+            />
+          </div>
+          <div
+            v-else-if="isPhotos"
+            class="tr__photos"
+            :style="{ height: px(photoH + 8) }"
+          >
+            <PhotoTimeline
+              ref="ptRef"
+              :events="events"
+              :era="era"
+              :reading-id="reading.id"
+              :birth-year="birthYear"
+              :height="photoH"
+              :short="dock.stuck.value"
+              @pick="pick"
+            />
+          </div>
+          <EvenTrack
+            v-else
+            ref="track"
+            class="tr__track"
+            :events="events"
+            :slot-w="compact && narrow ? compactSlot : slot"
+            :block-w="compact && narrow ? blockFor(compactSlot, true) : blockW"
+            :mode="trackMode"
+            :geom="rich"
+            :era="era"
+            :selected-id="selectedId"
+            :reading-id="editing ? null : reading.id"
+            :birth-year="birthYear"
+            :description="msg.trFigure"
+            @pick="pick"
+            @tap="explore"
+          />
+        </Transition>
       </div>
-      <!-- Photographs: one large card per date. -->
-      <div
-        v-else-if="isPhotos"
-        class="tr__photos"
-        :style="{ height: px(photoH + 8) }"
-      >
-        <PhotoTimeline
-          ref="ptRef"
-          :events="events"
-          :era="era"
-          :reading-id="reading.id"
-          :birth-year="birthYear"
-          :height="photoH"
-          :short="dock.stuck.value"
-          @pick="pick"
-        />
-      </div>
-      <EvenTrack
-        v-else
-        ref="track"
-        class="tr__track"
-        :events="events"
-        :slot-w="compact && narrow ? 84 : slot"
-        :block-w="compact && narrow ? 152 : blockW"
-        :mode="trackMode"
-        :geom="rich"
-        :era="era"
-        :selected-id="selectedId"
-        :reading-id="editing ? null : reading.id"
-        :birth-year="birthYear"
-        :description="msg.trFigure"
-        @pick="pick"
-        @tap="explore"
-      />
 
       <!-- Editing: the selected event's title, image and quiet actions. -->
       <div
@@ -851,13 +864,37 @@ const px = (n: number) => `${Math.round(n)}px`
   font-size: var(--font-size-small);
   cursor: pointer;
 }
-.tr__link:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .tr__link:hover {
+    text-decoration: underline;
+  }
 }
 .tr__link:focus-visible {
   outline: var(--border-width-thick) solid var(--outline-color-progressive--focus);
   outline-offset: 1px;
 }
+/* The entering view owns layout. The outgoing view cannot intercept a second tap. */
+.tr__views {
+  position: relative;
+  min-width: 0;
+}
+.tr-view-leave-active {
+  position: absolute;
+  inset: 0 0 auto;
+  pointer-events: none;
+  transition: opacity 100ms linear;
+}
+.tr-view-enter-active {
+  transition: opacity 150ms var(--tr-ease), transform 150ms var(--tr-ease);
+}
+.tr-view-enter-from {
+  transform: translateY(3px);
+}
+.tr-view-enter-from,
+.tr-view-leave-to {
+  opacity: 0;
+}
+
 /* Controls: at the header's end when open, at the strip's end when docked. */
 .tr__vlist {
   flex: none;
@@ -869,7 +906,10 @@ const px = (n: number) => `${Math.round(n)}px`
   overflow: hidden;
   box-sizing: border-box;
 }
-/* The orientation toggle, as small as the other controls. */
+/* Keep the mobile chevron beside Hide as extra controls appear on expansion. */
+.tr--narrow .tr__orient {
+  order: -1;
+}
 .tr__orient {
   min-width: 32px;
   min-height: 32px;
@@ -881,6 +921,9 @@ const px = (n: number) => `${Math.round(n)}px`
     min-height: 44px;
   }
   .tr .tr__ctrl { gap: 0; }
+  .tr--compact :deep(.et--more-start.et--more-end) {
+    mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+  }
   .tr__top { gap: var(--spacing-25); }
   .tr:not(.tr--compact) .tr__edit { min-height: 44px; }
   .tr .tr__top { padding-block-start: 0; align-items: center; }
@@ -888,7 +931,6 @@ const px = (n: number) => `${Math.round(n)}px`
 @media (max-width: 360px) {
   .tr:not(.tr--editing) .tr__title { position: absolute; clip-path: inset(50%); }
   .tr--compact :deep(.et__date) { font-size: 13px; }
-  .tr--compact :deep(.et) { mask-image: none; }
 }
 .tr-restore {
   position: absolute;
